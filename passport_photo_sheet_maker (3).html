@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Passport Photo Sheet Maker</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif;
+    background: #f4f4f2;
+    color: #222;
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 24px 16px 60px;
+  }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }
+  p.sub { color: #666; font-size: 14px; margin: 0 0 20px; }
+  .card {
+    background: #fff;
+    border: 1px solid #e0e0dc;
+    border-radius: 12px;
+    padding: 20px;
+    margin-bottom: 20px;
+  }
+  input[type="file"] {
+    display: block;
+    margin-bottom: 14px;
+    font-size: 14px;
+  }
+  #cropWrap {
+    position: relative;
+    display: none;
+    max-width: 100%;
+    overflow: hidden;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    background: #000;
+  }
+  #srcImg {
+    display: block;
+    max-width: 100%;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+  #cropBox {
+    position: absolute;
+    border: 2px solid #378ADD;
+    box-shadow: 0 0 0 2000px rgba(0,0,0,0.45);
+    cursor: move;
+    touch-action: none;
+  }
+  button {
+    background: #fff;
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+  button:hover { background: #f0f0ee; }
+  button:active { transform: scale(0.98); }
+  button.primary {
+    background: #222;
+    color: #fff;
+    border-color: #222;
+  }
+  button.primary:hover { background: #000; }
+  .row { display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+  #sheetCanvas {
+    width: 100%;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    display: block;
+  }
+  .hint {
+    font-size: 13px;
+    color: #888;
+    margin-top: 8px;
+  }
+  #step2 { display: none; }
+</style>
+</head>
+<body>
+
+<h1>Passport photo sheet maker</h1>
+<p class="sub">Upload a photo, crop it to passport size, and download a print-ready A4 sheet with 36 copies (6x6 grid, actual size).</p>
+
+<div class="card" id="step1">
+  <input type="file" id="fileInput" accept="image/*" />
+  <div id="cropWrap">
+    <img id="srcImg" alt="Uploaded photo" />
+    <div id="cropBox"></div>
+  </div>
+  <p class="hint" id="cropHint" style="display:none">Drag the box to position it. Scroll (or pinch) to resize. The box keeps a 3.5cm x 4.5cm ratio.</p>
+  <div class="row" id="layoutRow" style="display:none; align-items:center;">
+    <label for="layoutSelect" style="font-size:14px;">Sheet layout:</label>
+    <select id="layoutSelect" style="padding:8px;border-radius:8px;border:1px solid #ccc;font-size:14px;">
+      <option value="36">36 photos (6x6 grid, standard size)</option>
+      <option value="4">4 photos (2x2 grid, larger size)</option>
+    </select>
+  </div>
+  <div class="row" id="countRow" style="display:none; align-items:center;">
+    <label for="countSelect" style="font-size:14px;">Number of photos on sheet:</label>
+    <select id="countSelect" style="padding:8px;border-radius:8px;border:1px solid #ccc;font-size:14px;"></select>
+  </div>
+  <div class="row">
+    <button class="primary" id="genBtn" style="display:none">Generate photo sheet</button>
+  </div>
+</div>
+
+<div class="card" id="step2">
+  <canvas id="sheetCanvas"></canvas>
+  <div class="row">
+    <button class="primary" id="downloadBtn">Download PDF</button>
+    <button id="backBtn">Crop another photo</button>
+  </div>
+</div>
+
+<script>
+const fileInput = document.getElementById('fileInput');
+const cropWrap = document.getElementById('cropWrap');
+const srcImg = document.getElementById('srcImg');
+const cropBox = document.getElementById('cropBox');
+const genBtn = document.getElementById('genBtn');
+const cropHint = document.getElementById('cropHint');
+const countRow = document.getElementById('countRow');
+const countSelect = document.getElementById('countSelect');
+const layoutRow = document.getElementById('layoutRow');
+const layoutSelect = document.getElementById('layoutSelect');
+const step1 = document.getElementById('step1');
+const step2 = document.getElementById('step2');
+const sheetCanvas = document.getElementById('sheetCanvas');
+const downloadBtn = document.getElementById('downloadBtn');
+const backBtn = document.getElementById('backBtn');
+
+function populateCountOptions(){
+  const max = layoutSelect.value === '4' ? 4 : 36;
+  const prevVal = parseInt(countSelect.value,10) || max;
+  countSelect.innerHTML = '';
+  for(let i=1;i<=max;i++){
+    const opt = document.createElement('option');
+    opt.value = i;
+    opt.textContent = i;
+    if(i === Math.min(prevVal, max)) opt.selected = true;
+    countSelect.appendChild(opt);
+  }
+  if(prevVal < max){
+    countSelect.value = String(Math.min(prevVal,max));
+  } else {
+    countSelect.value = String(max);
+  }
+}
+populateCountOptions();
+layoutSelect.addEventListener('change', populateCountOptions);
+
+const RATIO = 3.5/4.5; // width/height
+let box = {x:20,y:20,w:100,h:100/RATIO};
+let dragging = false, dragStart = null;
+
+fileInput.addEventListener('change', e=>{
+  const f = e.target.files[0];
+  if(!f) return;
+  const reader = new FileReader();
+  reader.onload = ev=>{
+    srcImg.src = ev.target.result;
+    srcImg.onload = ()=>{
+      cropWrap.style.display='block';
+      cropHint.style.display='block';
+      layoutRow.style.display='flex';
+      countRow.style.display='flex';
+      genBtn.style.display='inline-block';
+      const w = srcImg.clientWidth, h = srcImg.clientHeight;
+      box.w = Math.min(w, h*RATIO) * 0.6;
+      box.h = box.w / RATIO;
+      box.x = (w-box.w)/2;
+      box.y = (h-box.h)/2;
+      drawBox();
+    };
+  };
+  reader.readAsDataURL(f);
+});
+
+function drawBox(){
+  cropBox.style.left = box.x+'px';
+  cropBox.style.top = box.y+'px';
+  cropBox.style.width = box.w+'px';
+  cropBox.style.height = box.h+'px';
+}
+
+cropBox.addEventListener('pointerdown', e=>{
+  dragging = true;
+  dragStart = {x:e.clientX, y:e.clientY, bx:box.x, by:box.y};
+  cropBox.setPointerCapture(e.pointerId);
+});
+cropBox.addEventListener('pointermove', e=>{
+  if(!dragging) return;
+  const dx = e.clientX-dragStart.x, dy = e.clientY-dragStart.y;
+  const w = srcImg.clientWidth, h = srcImg.clientHeight;
+  box.x = Math.max(0, Math.min(w-box.w, dragStart.bx+dx));
+  box.y = Math.max(0, Math.min(h-box.h, dragStart.by+dy));
+  drawBox();
+});
+cropBox.addEventListener('pointerup', ()=>{ dragging=false; });
+cropBox.addEventListener('pointercancel', ()=>{ dragging=false; });
+
+cropWrap.addEventListener('wheel', e=>{
+  e.preventDefault();
+  const w = srcImg.clientWidth, h = srcImg.clientHeight;
+  const scale = e.deltaY<0 ? 1.05 : 0.95;
+  let nw = box.w*scale, nh = nw/RATIO;
+  nw = Math.max(30, Math.min(w, nw));
+  nh = nw/RATIO;
+  if(nh>h){ nh=h; nw=nh*RATIO; }
+  box.x = Math.max(0, Math.min(w-nw, box.x - (nw-box.w)/2));
+  box.y = Math.max(0, Math.min(h-nh, box.y - (nh-box.h)/2));
+  box.w = nw; box.h = nh;
+  drawBox();
+}, {passive:false});
+
+genBtn.addEventListener('click', ()=>{
+  const sx = box.x/srcImg.clientWidth*srcImg.naturalWidth;
+  const sy = box.y/srcImg.clientHeight*srcImg.naturalHeight;
+  const sw = box.w/srcImg.clientWidth*srcImg.naturalWidth;
+  const sh = box.h/srcImg.clientHeight*srcImg.naturalHeight;
+
+  const isFour = layoutSelect.value === '4';
+  const cellMM = isFour ? {w:90, h:120} : {w:35, h:45};
+  const cols = isFour ? 2 : 6;
+  const rows = isFour ? 2 : 6;
+  const pxPerMM = 20; // ~508 dpi for crisp print quality
+  const cw = cellMM.w*pxPerMM, ch = cellMM.h*pxPerMM;
+  sheetCanvas.width = cols*cw;
+  sheetCanvas.height = rows*ch;
+  const ctx = sheetCanvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0,0,sheetCanvas.width,sheetCanvas.height);
+
+  const margin = (isFour ? 5 : 3)*pxPerMM; // white space around each photo
+  const borderW = isFour ? 3 : 2;
+  const count = parseInt(countSelect.value, 10);
+  let n = 0;
+  for(let r=0;r<rows;r++){
+    for(let c=0;c<cols;c++){
+      const dx=c*cw, dy=r*ch;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(dx,dy,cw,ch);
+      if(n < count){
+        ctx.drawImage(srcImg, sx,sy,sw,sh, dx+margin, dy+margin, cw-margin*2, ch-margin*2);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = borderW;
+        ctx.strokeRect(dx+margin, dy+margin, cw-margin*2, ch-margin*2);
+      }
+      n++;
+    }
+  }
+  step1.style.display='none';
+  step2.style.display='block';
+  sheetCanvas.dataset.cellW = cellMM.w;
+  sheetCanvas.dataset.cellH = cellMM.h;
+  sheetCanvas.dataset.cols = cols;
+  sheetCanvas.dataset.rows = rows;
+});
+
+downloadBtn.addEventListener('click', ()=>{
+  const {jsPDF} = window.jspdf;
+  const pdf = new jsPDF({unit:'mm', format:'a4'});
+  const imgData = sheetCanvas.toDataURL('image/jpeg', 1.0);
+  const pageW = 210, pageH = 297;
+  const cellW = parseFloat(sheetCanvas.dataset.cellW);
+  const cellH = parseFloat(sheetCanvas.dataset.cellH);
+  const cols = parseInt(sheetCanvas.dataset.cols,10);
+  const rows = parseInt(sheetCanvas.dataset.rows,10);
+  const sheetW = cols*cellW, sheetH = rows*cellH;
+  const offX = (pageW-sheetW)/2, offY = (pageH-sheetH)/2;
+  pdf.addImage(imgData,'JPEG', offX, offY, sheetW, sheetH, undefined, 'NONE');
+  pdf.save('passport_photo_sheet.pdf');
+});
+
+backBtn.addEventListener('click', ()=>{
+  step2.style.display='none';
+  step1.style.display='block';
+});
+</script>
+</body>
+</html>
